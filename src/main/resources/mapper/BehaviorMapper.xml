@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hmdp.mapper.BehaviorMapper">
+
+    <!-- selectUnsentEvents：读取tb_behavior_outbox 中的数据。 -->
+    <select id="selectUnsentEvents" resultType="map">
+        SELECT *
+        FROM tb_behavior_outbox
+        WHERE state&lt;&gt;'SENT'
+        ORDER BY created_at LIMIT 100
+    </select>
+
+    <!-- selectFailures：读取tb_behavior_failure 中的数据。 -->
+    <select id="selectFailures" resultType="map">
+        SELECT *
+        FROM tb_behavior_failure
+        ORDER BY created_at DESC LIMIT 100
+    </select>
+
+    <!-- retryReviewEvent：更新tb_behavior_outbox 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="retryReviewEvent">
+        UPDATE tb_behavior_outbox
+        SET state='PENDING',attempts=0,next_attempt_at=NOW(3),lease_owner=NULL,lease_until=NULL,last_error=NULL
+        WHERE event_id=#{eventId} AND state='REVIEW'
+    </update>
+
+    <!-- insertFailure：写入tb_behavior_failure 中的数据。 重复键等可忽略冲突不会重复插入；调用方仍需核对已有记录身份。 -->
+    <insert id="insertFailure">
+        INSERT IGNORE INTO tb_behavior_failure(topic,partition_id,message_offset,payload,reason)
+        VALUES(#{topic},#{partitionId},#{messageOffset},#{payload},#{reason})
+    </insert>
+
+    <!-- insertEvent：写入tb_behavior_event 中的数据。 重复键等可忽略冲突不会重复插入；调用方仍需核对已有记录身份。 -->
+    <insert id="insertEvent">
+        INSERT IGNORE INTO tb_behavior_event(event_id,shop_id,user_id,action,occurred_at_ms,bucket_ms)
+        VALUES(#{eventId},#{shopId},#{userId},#{action},#{occurredAtMs},#{bucketMs})
+    </insert>
+
+    <!-- selectEvent：读取tb_behavior_event 中的数据。 -->
+    <select id="selectEvent" resultType="map">
+        SELECT shop_id,user_id,action,occurred_at_ms
+        FROM tb_behavior_event
+        WHERE event_id=#{eventId}
+    </select>
+
+    <!-- accumulateBucket：写入tb_shop_heat_bucket 中的数据。 唯一键已存在时执行更新分支，实现聚合累加或状态维护。 -->
+    <insert id="accumulateBucket">
+        INSERT INTO tb_shop_heat_bucket(shop_id,bucket_ms,visits,orders,payments)
+        VALUES(#{shopId},#{bucketMs},#{visits},#{orders},#{payments})
+        ON DUPLICATE KEY UPDATE visits=visits+VALUES(visits),orders=orders+VALUES(orders),payments=payments+VALUES(payments)
+    </insert>
+
+    <!-- insertVisitUser：写入tb_shop_visit_user 中的数据。 重复键等可忽略冲突不会重复插入；调用方仍需核对已有记录身份。 -->
+    <insert id="insertVisitUser">
+        INSERT IGNORE INTO tb_shop_visit_user(shop_id,user_id,bucket_ms)
+        VALUES(#{shopId},#{userId},#{bucketMs})
+    </insert>
+
+    <!-- selectRanking：读取tb_shop_heat_bucket 中的数据。 返回匹配数量，用于存在性判断或统计。 UV 在整个时间窗口按用户去重，不能相加分钟 UV。 -->
+    <select id="selectRanking" resultType="map">
+        SELECT b.shop_id,s.name,SUM(b.visits) AS pv,COALESCE(u.uv,0) AS logged_uv,SUM(b.orders) AS orders,SUM(b.payments) AS mock_payments,SUM(b.visits)+COALESCE(u.uv,0)*2+SUM(b.orders)*5+SUM(b.payments)*10 AS heat
+        FROM tb_shop_heat_bucket b
+        JOIN tb_shop s ON s.id=b.shop_id
+        LEFT JOIN (SELECT shop_id,COUNT(DISTINCT user_id) AS uv
+        FROM tb_shop_visit_user
+        WHERE bucket_ms BETWEEN #{uvFromMs} AND #{uvToMs}
+        GROUP BY shop_id) u ON u.shop_id=b.shop_id
+        WHERE b.bucket_ms BETWEEN #{bucketFromMs} AND #{bucketToMs}
+        GROUP BY b.shop_id,s.name,u.uv
+        ORDER BY heat DESC,b.shop_id LIMIT #{limit}
+    </select>
+
+    <!-- insertOutboxEvent：写入tb_behavior_outbox 中的数据。 重复键等可忽略冲突不会重复插入；调用方仍需核对已有记录身份。 -->
+    <insert id="insertOutboxEvent">
+        INSERT IGNORE INTO tb_behavior_outbox(event_id,shop_id,payload)
+        VALUES(#{eventId},#{shopId},#{payload})
+    </insert>
+
+    <!-- selectClaimableEvents：读取tb_behavior_outbox 中的数据。 在事务中锁定查询记录，锁保持到提交或回滚。 跳过其他事务已锁定的任务，支持多个工作实例并行领取。 -->
+    <select id="selectClaimableEvents" resultType="map">
+        SELECT *
+        FROM tb_behavior_outbox
+        WHERE (state='PENDING' AND next_attempt_at&lt;=NOW(3)) OR (state='SENDING' AND lease_until&lt;NOW(3))
+        ORDER BY created_at,event_id LIMIT 10 FOR UPDATE SKIP LOCKED
+    </select>
+
+    <!-- claimEvent：更新tb_behavior_outbox 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="claimEvent">
+        UPDATE tb_behavior_outbox
+        SET state='SENDING',lease_owner=#{leaseOwner},lease_until=TIMESTAMPADD(SECOND,60,NOW())
+        WHERE event_id=#{eventId}
+    </update>
+
+    <!-- renewLease：更新tb_behavior_outbox 中的数据。 WHERE 核对租约持有者，防止旧工作者覆盖新租约结果。 是否真正修改应以受影响行数判断。 -->
+    <update id="renewLease">
+        UPDATE tb_behavior_outbox
+        SET lease_until=TIMESTAMPADD(SECOND,60,NOW())
+        WHERE event_id=#{eventId} AND state='SENDING' AND lease_owner=#{leaseOwner}
+    </update>
+
+    <!-- markSent：更新tb_behavior_outbox 中的数据。 WHERE 核对租约持有者，防止旧工作者覆盖新租约结果。 是否真正修改应以受影响行数判断。 -->
+    <update id="markSent">
+        UPDATE tb_behavior_outbox
+        SET state='SENT',sent_at=NOW(3),lease_owner=NULL,lease_until=NULL,last_error=NULL
+        WHERE event_id=#{eventId} AND state='SENDING' AND lease_owner=#{leaseOwner}
+    </update>
+
+    <!-- recordSendFailure：更新tb_behavior_outbox 中的数据。 WHERE 核对租约持有者，防止旧工作者覆盖新租约结果。 是否真正修改应以受影响行数判断。 -->
+    <update id="recordSendFailure">
+        UPDATE tb_behavior_outbox
+        SET state=#{state},attempts=#{attempts},last_error=#{lastError},next_attempt_at=TIMESTAMPADD(SECOND,#{delaySeconds},NOW()),lease_owner=NULL,lease_until=NULL
+        WHERE event_id=#{eventId} AND state='SENDING' AND lease_owner=#{leaseOwner}
+    </update>
+
+    <!-- redriveMissingEvents：更新tb_behavior_outbox 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="redriveMissingEvents">
+        UPDATE tb_behavior_outbox
+        SET state='PENDING',next_attempt_at=NOW(3),sent_at=NULL
+        WHERE state='SENT' AND sent_at&lt;TIMESTAMPADD(MINUTE,-5,NOW(3)) AND NOT EXISTS (SELECT 1
+        FROM tb_behavior_event e
+        WHERE e.event_id=tb_behavior_outbox.event_id) LIMIT 200
+    </update>
+
+    <!-- countPendingEvents：读取tb_behavior_outbox 中的数据。 返回匹配数量，用于存在性判断或统计。 -->
+    <select id="countPendingEvents" resultType="Long">
+        SELECT COUNT(*)
+        FROM tb_behavior_outbox
+        WHERE state IN ('PENDING','SENDING')
+    </select>
+
+    <!-- countReviewEvents：读取tb_behavior_outbox 中的数据。 返回匹配数量，用于存在性判断或统计。 -->
+    <select id="countReviewEvents" resultType="Long">
+        SELECT COUNT(*)
+        FROM tb_behavior_outbox
+        WHERE state='REVIEW'
+    </select>
+</mapper>

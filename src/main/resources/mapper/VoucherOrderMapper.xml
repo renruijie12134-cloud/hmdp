@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hmdp.mapper.VoucherOrderMapper">
+
+    <!-- countByOrderId：读取tb_voucher_order 中的数据。 返回匹配数量，用于存在性判断或统计。 -->
+    <select id="countByOrderId" resultType="Long">
+        SELECT COUNT(*)
+        FROM tb_voucher_order
+        WHERE id=#{orderId}
+    </select>
+
+    <!-- countByVoucherId：读取tb_voucher_order 中的数据。 返回匹配数量，用于存在性判断或统计。 -->
+    <select id="countByVoucherId" resultType="Long">
+        SELECT COUNT(*)
+        FROM tb_voucher_order
+        WHERE voucher_id=#{voucherId}
+    </select>
+
+    <!-- selectExpiredOrdinaryOrders：读取tb_voucher_order 中的数据。 -->
+    <select id="selectExpiredOrdinaryOrders" resultType="Long">
+        SELECT id
+        FROM tb_voucher_order
+        WHERE status=1 AND voucher_type_snapshot=0 AND expire_at&lt;=NOW(3)
+        ORDER BY expire_at,id LIMIT 200
+    </select>
+
+    <!-- initializeDeadline：更新tb_voucher_order 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="initializeDeadline">
+        UPDATE tb_voucher_order
+        SET expire_at=TIMESTAMPADD(MINUTE,#{timeoutMinutes},NOW(3))
+        WHERE id=#{orderId} AND status=1 AND voucher_type_snapshot=0 AND expire_at IS NULL
+    </update>
+
+    <!-- selectDeadline：读取tb_voucher_order 中的数据。 -->
+    <select id="selectDeadline" resultType="map">
+        SELECT user_id,status,expire_at
+        FROM tb_voucher_order
+        WHERE id=#{orderId}
+    </select>
+
+    <!-- selectExpiryStateForUpdate：读取tb_voucher_order 中的数据。 在事务中锁定查询记录，锁保持到提交或回滚。 -->
+    <select id="selectExpiryStateForUpdate" resultType="map">
+        SELECT user_id,status+0 AS status,voucher_type_snapshot,expire_at,CAST(expire_at&lt;=NOW(3) AS SIGNED) AS due
+        FROM tb_voucher_order
+        WHERE id=#{orderId} FOR UPDATE
+    </select>
+
+    <!-- closeExpiredOrder：更新tb_voucher_order 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="closeExpiredOrder">
+        UPDATE tb_voucher_order
+        SET status=4
+        WHERE id=#{orderId} AND status=1 AND expire_at&lt;=NOW(3)
+    </update>
+
+    <!-- insertOrdinarySlot：写入tb_ordinary_order_slot 中的数据。 重复键等可忽略冲突不会重复插入；调用方仍需核对已有记录身份。 -->
+    <insert id="insertOrdinarySlot">
+        INSERT IGNORE INTO tb_ordinary_order_slot(user_id,voucher_id)
+        VALUES(#{userId},#{voucherId})
+    </insert>
+
+    <!-- lockOrdinarySlot：读取tb_ordinary_order_slot 中的数据。 在事务中锁定查询记录，锁保持到提交或回滚。 -->
+    <select id="lockOrdinarySlot" resultType="map">
+        SELECT user_id
+        FROM tb_ordinary_order_slot
+        WHERE user_id=#{userId} AND voucher_id=#{voucherId} FOR UPDATE
+    </select>
+
+    <!-- insertEventHistory：写入tb_order_event_history 中的数据。 重复键等可忽略冲突不会重复插入；调用方仍需核对已有记录身份。 -->
+    <insert id="insertEventHistory">
+        INSERT IGNORE INTO tb_order_event_history(event_id,order_id,event_type,occurred_at)
+        VALUES(#{eventId},#{orderId},#{eventType},#{occurredAt})
+    </insert>
+
+    <!-- selectBehaviorSnapshot：读取tb_voucher_order 中的数据。 -->
+    <select id="selectBehaviorSnapshot" resultType="map">
+        SELECT shop_id_snapshot,user_id
+        FROM tb_voucher_order
+        WHERE id=#{orderId}
+    </select>
+</mapper>

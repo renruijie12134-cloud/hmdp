@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hmdp.mapper.ShopMapper">
+
+    <!-- countByShopId：读取tb_shop 中的数据。 返回匹配数量，用于存在性判断或统计。 -->
+    <select id="countByShopId" resultType="Long">
+        SELECT COUNT(*)
+        FROM tb_shop
+        WHERE id=#{shopId}
+    </select>
+</mapper>

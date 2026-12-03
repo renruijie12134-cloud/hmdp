@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hmdp.mapper.MediaMapper">
+
+    <!-- insertOwner：写入tb_media_owner 中的数据。 -->
+    <insert id="insertOwner">
+        INSERT INTO tb_media_owner(path,user_id)
+        VALUES(#{path},#{userId})
+    </insert>
+
+    <!-- selectOwnerForUpdate：读取tb_media_owner 中的数据。 在事务中锁定查询记录，锁保持到提交或回滚。 -->
+    <select id="selectOwnerForUpdate" resultType="map">
+        SELECT user_id,state
+        FROM tb_media_owner
+        WHERE path=#{path} FOR UPDATE
+    </select>
+
+    <!-- insertBlogReference：写入tb_blog_media 中的数据。 -->
+    <insert id="insertBlogReference">
+        INSERT INTO tb_blog_media(blog_id,path)
+        VALUES(#{blogId},#{path})
+    </insert>
+
+    <!-- selectReferencesForUpdate：读取tb_blog_media 中的数据。 在事务中锁定查询记录，锁保持到提交或回滚。 -->
+    <select id="selectReferencesForUpdate" resultType="map">
+        SELECT blog_id
+        FROM tb_blog_media
+        WHERE path=#{path} LIMIT 1 FOR UPDATE
+    </select>
+
+    <!-- markDeleting：更新tb_media_owner 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="markDeleting">
+        UPDATE tb_media_owner
+        SET state='DELETING'
+        WHERE path=#{path}
+    </update>
+
+    <!-- selectOwnedStates：读取tb_media_owner 中的数据。 -->
+    <select id="selectOwnedStates" resultType="String">
+        SELECT state
+        FROM tb_media_owner
+        WHERE path=#{path} AND user_id=#{userId}
+    </select>
+
+    <!-- markDeleted：更新tb_media_owner 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="markDeleted">
+        UPDATE tb_media_owner
+        SET state='DELETED'
+        WHERE path=#{path} AND state='DELETING'
+    </update>
+</mapper>

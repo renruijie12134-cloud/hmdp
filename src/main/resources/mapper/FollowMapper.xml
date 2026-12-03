@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hmdp.mapper.FollowMapper">
+
+    <!-- insertEdge：写入tb_follow_edge 中的数据。 重复键等可忽略冲突不会重复插入；调用方仍需核对已有记录身份。 -->
+    <insert id="insertEdge">
+        INSERT IGNORE INTO tb_follow_edge(user_id,follow_user_id)
+        VALUES(#{userId},#{followUserId})
+    </insert>
+
+    <!-- deleteEdge：删除tb_follow_edge 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <delete id="deleteEdge">
+        DELETE
+        FROM tb_follow_edge
+        WHERE user_id=#{userId} AND follow_user_id=#{followUserId}
+    </delete>
+
+    <!-- countEdge：读取tb_follow_edge 中的数据。 返回匹配数量，用于存在性判断或统计。 -->
+    <select id="countEdge" resultType="Long">
+        SELECT COUNT(*)
+        FROM tb_follow_edge
+        WHERE user_id=#{userId} AND follow_user_id=#{followUserId}
+    </select>
+
+    <!-- selectCommonFollowIds：读取tb_follow_edge 中的数据。 -->
+    <select id="selectCommonFollowIds" resultType="Long">
+        SELECT a.follow_user_id
+        FROM tb_follow_edge a
+        JOIN tb_follow_edge b ON a.follow_user_id=b.follow_user_id
+        WHERE a.user_id=#{userId} AND b.user_id=#{otherUserId} LIMIT 100
+    </select>
+
+    <!-- selectFanBatch：读取tb_follow_edge 中的数据。 -->
+    <select id="selectFanBatch" resultType="map">
+        SELECT id,user_id
+        FROM tb_follow_edge
+        WHERE follow_user_id=#{authorId} AND id&gt;#{cursorId} AND created_at&lt;=#{publishedAt}
+        ORDER BY id LIMIT 200
+    </select>
+</mapper>

@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hmdp.mapper.BlogMapper">
+
+    <!-- countLike：读取tb_blog_like 中的数据。 返回匹配数量，用于存在性判断或统计。 -->
+    <select id="countLike" resultType="Long">
+        SELECT COUNT(*)
+        FROM tb_blog_like
+        WHERE blog_id=#{blogId} AND user_id=#{userId}
+    </select>
+
+    <!-- selectIdForUpdate：读取tb_blog 中的数据。 在事务中锁定查询记录，锁保持到提交或回滚。 -->
+    <select id="selectIdForUpdate" resultType="map">
+        SELECT id
+        FROM tb_blog
+        WHERE id=#{blogId} FOR UPDATE
+    </select>
+
+    <!-- insertLike：写入tb_blog_like 中的数据。 -->
+    <insert id="insertLike">
+        INSERT INTO tb_blog_like(blog_id,user_id)
+        VALUES(#{blogId},#{userId})
+    </insert>
+
+    <!-- incrementLikes：更新tb_blog 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="incrementLikes">
+        UPDATE tb_blog
+        SET liked=liked+1
+        WHERE id=#{blogId}
+    </update>
+
+    <!-- deleteLike：删除tb_blog_like 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <delete id="deleteLike">
+        DELETE
+        FROM tb_blog_like
+        WHERE blog_id=#{blogId} AND user_id=#{userId}
+    </delete>
+
+    <!-- decrementLikes：更新tb_blog 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="decrementLikes">
+        UPDATE tb_blog
+        SET liked=GREATEST(0,liked-1)
+        WHERE id=#{blogId}
+    </update>
+
+    <!-- selectFirstLikeUserIds：读取tb_blog_like 中的数据。 -->
+    <select id="selectFirstLikeUserIds" resultType="Long">
+        SELECT user_id
+        FROM tb_blog_like
+        WHERE blog_id=#{blogId}
+        ORDER BY created_at,user_id LIMIT 5
+    </select>
+
+    <!-- selectLikedBlogIds：读取tb_blog_like 中的数据。 -->
+    <select id="selectLikedBlogIds" resultType="Long">
+        SELECT blog_id
+        FROM tb_blog_like
+        WHERE user_id = #{userId}
+        <choose>
+            <when test="blogIds != null and !blogIds.isEmpty()">
+                AND blog_id IN
+                <foreach collection="blogIds" item="blogId" open="(" separator="," close=")">
+                    #{blogId}
+                </foreach>
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </select>
+
+    <!-- selectLikeTimestamp：读取tb_blog_like 中的数据。 -->
+    <select id="selectLikeTimestamp" resultType="map">
+        SELECT created_at
+        FROM tb_blog_like
+        WHERE blog_id=#{blogId} AND user_id=#{userId}
+    </select>
+</mapper>

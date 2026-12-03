@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hmdp.mapper.SeckillReservationMapper">
+
+    <!-- 字段映射：把数据库列名对应到 Java 对象属性，供引用此 resultMap 的查询复用。 -->
+    <resultMap id="SeckillReservationMap" type="com.hmdp.entity.SeckillReservation">
+        <result column="order_id" property="orderId"/>
+        <result column="voucher_id" property="voucherId"/>
+        <result column="user_id" property="userId"/>
+        <result column="state" property="state"/>
+        <result column="attempts" property="attempts"/>
+        <result column="reason" property="reason"/>
+    </resultMap>
+
+    <!-- selectDeadLetters：读取tb_seckill_dead_letter 中的数据。 -->
+    <select id="selectDeadLetters" resultType="map">
+        SELECT *
+        FROM tb_seckill_dead_letter
+        ORDER BY created_at DESC LIMIT 100
+    </select>
+
+    <!-- countByVoucherId：读取tb_seckill_reservation 中的数据。 返回匹配数量，用于存在性判断或统计。 -->
+    <select id="countByVoucherId" resultType="Long">
+        SELECT COUNT(*)
+        FROM tb_seckill_reservation
+        WHERE voucher_id=#{voucherId}
+    </select>
+
+    <!-- countReviewRequests：读取tb_seckill_reservation 中的数据。 返回匹配数量，用于存在性判断或统计。 -->
+    <select id="countReviewRequests" resultType="Long">
+        SELECT COUNT(*)
+        FROM tb_seckill_reservation
+        WHERE state='REVIEW'
+    </select>
+
+    <!-- recordAttempt：更新tb_seckill_reservation 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="recordAttempt">
+        UPDATE tb_seckill_reservation
+        SET attempts=attempts+1,reason=#{reason}
+        WHERE order_id=#{orderId} AND state='PROCESSING'
+    </update>
+
+    <!-- selectAttemptState：读取tb_seckill_reservation 中的数据。 -->
+    <select id="selectAttemptState" resultMap="SeckillReservationMap">
+        SELECT state,attempts
+        FROM tb_seckill_reservation
+        WHERE order_id=#{orderId}
+    </select>
+
+    <!-- selectStateForUpdate：读取tb_seckill_reservation 中的数据。 在事务中锁定查询记录，锁保持到提交或回滚。 -->
+    <select id="selectStateForUpdate" resultMap="SeckillReservationMap">
+        SELECT state
+        FROM tb_seckill_reservation
+        WHERE order_id=#{orderId} FOR UPDATE
+    </select>
+
+    <!-- markProcessingForReview：更新tb_seckill_reservation 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="markProcessingForReview">
+        UPDATE tb_seckill_reservation
+        SET state='REVIEW',reason=#{reason}
+        WHERE order_id=#{orderId} AND state='PROCESSING'
+    </update>
+
+    <!-- insertDeadLetter：写入tb_seckill_dead_letter 中的数据。 重复键等可忽略冲突不会重复插入；调用方仍需核对已有记录身份。 -->
+    <insert id="insertDeadLetter">
+        INSERT IGNORE INTO tb_seckill_dead_letter(message_id,order_id,payload,reason)
+        VALUES(#{messageId},#{orderId},#{payload},#{reason})
+    </insert>
+
+    <!-- selectFulfillment：读取tb_seckill_reservation 中的数据。 -->
+    <select id="selectFulfillment" resultMap="SeckillReservationMap">
+        SELECT voucher_id,user_id,state
+        FROM tb_seckill_reservation
+        WHERE order_id=#{orderId}
+    </select>
+
+    <!-- insertReservation：写入tb_seckill_reservation 中的数据。 重复键等可忽略冲突不会重复插入；调用方仍需核对已有记录身份。 -->
+    <insert id="insertReservation">
+        INSERT IGNORE INTO tb_seckill_reservation(order_id,voucher_id,user_id)
+        VALUES(#{orderId},#{voucherId},#{userId})
+    </insert>
+
+    <!-- selectReservation：读取tb_seckill_reservation 中的数据。 -->
+    <select id="selectReservation" resultMap="SeckillReservationMap">
+        SELECT *
+        FROM tb_seckill_reservation
+        WHERE order_id=#{orderId}
+    </select>
+
+    <!-- markSuccess：更新tb_seckill_reservation 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="markSuccess">
+        UPDATE tb_seckill_reservation
+        SET state='SUCCESS',reason=NULL
+        WHERE order_id=#{orderId}
+    </update>
+
+    <!-- selectState：读取tb_seckill_reservation 中的数据。 -->
+    <select id="selectState" resultType="String">
+        SELECT state
+        FROM tb_seckill_reservation
+        WHERE order_id=#{orderId}
+    </select>
+
+    <!-- selectOwnedRequest：读取tb_seckill_reservation 中的数据。 -->
+    <select id="selectOwnedRequest" resultType="map">
+        SELECT order_id,voucher_id,state,reason,created_at
+        FROM tb_seckill_reservation
+        WHERE order_id=#{orderId} AND user_id=#{userId}
+    </select>
+
+    <!-- countUnfinishedRequests：读取tb_seckill_reservation 中的数据。 返回匹配数量，用于存在性判断或统计。 -->
+    <select id="countUnfinishedRequests" resultType="Long">
+        SELECT COUNT(*)
+        FROM tb_seckill_reservation
+        WHERE voucher_id=#{voucherId} AND state IN ('PROCESSING','REVIEW')
+    </select>
+
+    <!-- selectSuccessfulBuyers：读取tb_seckill_reservation 中的数据。 -->
+    <select id="selectSuccessfulBuyers" resultType="map">
+        SELECT order_id,user_id
+        FROM tb_seckill_reservation
+        WHERE voucher_id=#{voucherId} AND state='SUCCESS'
+    </select>
+
+    <!-- selectReservationForUpdate：读取tb_seckill_reservation 中的数据。 在事务中锁定查询记录，锁保持到提交或回滚。 -->
+    <select id="selectReservationForUpdate" resultMap="SeckillReservationMap">
+        SELECT *
+        FROM tb_seckill_reservation
+        WHERE order_id=#{orderId} FOR UPDATE
+    </select>
+
+    <!-- resetForRetry：更新tb_seckill_reservation 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="resetForRetry">
+        UPDATE tb_seckill_reservation
+        SET state='PROCESSING',attempts=0
+        WHERE order_id=#{orderId}
+    </update>
+
+    <!-- markFailed：更新tb_seckill_reservation 中的数据。 是否真正修改应以受影响行数判断。 -->
+    <update id="markFailed">
+        UPDATE tb_seckill_reservation
+        SET state='FAILED'
+        WHERE order_id=#{orderId}
+    </update>
+
+    <!-- selectReviewRequests：读取tb_seckill_reservation 中的数据。 -->
+    <select id="selectReviewRequests" resultType="map">
+        SELECT order_id,voucher_id,user_id,state,attempts,reason,updated_at
+        FROM tb_seckill_reservation
+        WHERE state IN ('REVIEW','FAILED')
+        ORDER BY updated_at DESC LIMIT 100
+    </select>
+</mapper>
