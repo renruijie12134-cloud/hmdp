@@ -69,7 +69,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     }
     // 按手机号限制一分钟一次，避免反复生成验证码与滥用发送入口。
     if (!rateLimiter.allow("code-phone:" + phone, 1, 60000)) {
-      return Result.fail("请一分钟后再获取验证码");
+      return Result.fail("请一分钟后再获取验证码，别再登录了。。网络限流");
     }
     // 3.符合，生成验证码
     String code = RandomUtil.randomNumbers(6);
