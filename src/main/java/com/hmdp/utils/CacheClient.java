@@ -383,7 +383,7 @@ public class CacheClient {
                 R value = source.apply(id);
                 return value == null ? "" : JSONUtil.toJsonStr(value);
               });
-      snapshot = local.getIfPresent(request);// 没找到时，返回	返回 null
+      snapshot = local.getIfPresent(request);// 没找到时，返回 null
       if (snapshot != null && snapshot.fresh()) {
         recordCacheReadOutcome("jvm", "hit");
       } else {
