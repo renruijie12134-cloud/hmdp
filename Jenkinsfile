@@ -7,7 +7,7 @@ pipeline {
     }
 
     environment {
-        PATH+LOCAL = '/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin'
+        PATH = "/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:${env.PATH}"
         COMPOSE_PROJECT_NAME = 'hmdp-jenkins'
         HMDP_WEB_PORT = '18080'
         HMDP_API_PORT = '18081'
