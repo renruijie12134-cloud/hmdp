@@ -41,10 +41,10 @@ import org.springframework.stereotype.Component;
 // 统一店铺详情缓存入口：请求内缓存 → Caffeine → Memcache → Redis → 数据库。
 // 回源使用互斥锁；回填同时核对版本和锁持有者，防止失效前启动的旧查询重新污染缓存。
 public class CacheClient {
-  private static final long REBUILD_WAIT_SECONDS = 2;
-  private static final long REBUILD_LOCK_SECONDS = 10;
-  private static final int RETRY_BASE_MILLIS = 20;
-  private static final int RETRY_JITTER_MILLIS = 20;
+  private static final long REBUILD_WAIT_SECONDS = 2; // 重建等待秒数
+  private static final long REBUILD_LOCK_SECONDS = 10; // 重建锁秒数
+  private static final int RETRY_BASE_MILLIS = 20; // 重试基础毫秒数
+  private static final int RETRY_JITTER_MILLIS = 20; // 随机抖动毫秒数
   private final StringRedisTemplate redis;
   private final MemcacheStore shared;
   private final AtomicLong generation = new AtomicLong();
@@ -134,6 +134,7 @@ public class CacheClient {
                   }
                   // Use another pooled connection; mutation during SCAN may
                   // repeat a key, which is harmless.
+
                   invalidate(key);
                 }
               } catch (RuntimeException failure) {
@@ -144,6 +145,7 @@ public class CacheClient {
   }
 
   private String queryCacheVersion(String key) {
+    // 从 Redis 获取共享版本号
     String value = redis.opsForValue().get(key + ":version");
     return value == null ? "0" : value;
   }
@@ -161,6 +163,7 @@ public class CacheClient {
    * <p>分散同批缓存的过期时间，减少集中回源；返回值始终以毫秒为单位。
    */
   private long calculateTtlMillisWithJitter(Long duration, TimeUnit durationUnit) {
+    // 计算抖动TTL
     long baseTtlMillis = durationUnit.toMillis(duration);
     return baseTtlMillis + ThreadLocalRandom.current().nextLong(Math.max(1, baseTtlMillis / 10));
   }
@@ -194,6 +197,13 @@ public class CacheClient {
   }
 
   private boolean isUsableCachePayload(String json) {
+    /*
+    这个方法用于判断：从缓存读到的字符串，是否可以继续作为缓存数据使用。
+
+    空字符串 ""，表示缓存的“数据不存在”	true--针对缓存穿透
+    普通 JSON，没有 expireTime	解析成功后返回 true
+    带 expireTime 的逻辑过期 JSON	尚未到期返回 true，否则 false
+     */
     if (json.isEmpty()) {
       return true;
     }
@@ -208,18 +218,42 @@ public class CacheClient {
 
   // 读取 Redis JSON 并检查逻辑有效性和剩余 TTL，构造供上层复用的快照。
   private CacheSnapshot readRedisSnapshot(String key) {
+    // 这个函数的作用只是去看Redis中有没有本线程想要的数据
+    // 有就以快照的方式返回，没有就做特殊处理，随后返回
+    // 线程并没有在这个函数中访问数据库
     String json = redis.opsForValue().get(key);
     if (json == null) {
       recordCacheReadOutcome("redis", "miss");
       return null;
     }
     if (!isUsableCachePayload(json)) {
+      // 其他线程的更新操作导致当下这个REdis缓存项无效
       // Redis中的数据已过期或被删除，需要重新加载
       invalidate(key);
       return null;
     }
+    /*
+    获取 key 的剩余 TTL，单位是毫秒。常见返回值：
+    正数，   例如 5000	还剩约 5 秒到期
+    0	      剩余时间极短
+    -1	    key 存在，但没有设置过期时间
+    -2	    key 不存在
+
+    你要再读一遍可key：Long ttlMillis = redis.getExpire(key, TimeUnit.MILLISECONDS);
+    以防出现
+    ① GET key，成功读到商铺 JSON
+    ② key 恰好到期，或者被其他线程删除
+    ③ 查询 TTL，返回 -2
+    ④ 返回 null，不再把刚才读到的 JSON 包装为有效快照
+
+     */
     Long ttlMillis = redis.getExpire(key, TimeUnit.MILLISECONDS);
+
     if (ttlMillis != null && ttlMillis == -2) {
+      /*
+      ttlMillis != null：确保返回值不是 Java 的 null。
+      ttlMillis == -2：说明 Redis 中的 key 已不存在。
+       */
       return null;
     }
     recordCacheReadOutcome("redis", "hit");
@@ -257,49 +291,75 @@ public class CacheClient {
      */
     String key = request.key;
     String lockKey = "lock:cache:" + key;
+    // 请求去强锁，抢不到锁的话就轮询抢锁指直到等到deadline为止
+    // REBUILD_WAIT_SECONDS=2，等待重建的最长时间为 2 秒，2秒内不断 抢锁，读Redis, 休息2毫秒+随机毫秒
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(REBUILD_WAIT_SECONDS);
     do {
       // 每次抢锁生成独立 owner，释放锁和回填都要核对归属。
+      // 这个own的作用时防止锁误删
       String owner = UUID.randomUUID().toString();
       if (Boolean.TRUE.equals(
           redis
               .opsForValue()
               .setIfAbsent(lockKey, owner, REBUILD_LOCK_SECONDS, TimeUnit.SECONDS))) {
+        // 抢锁成功
         return rebuildUnderLock(request, lockKey, owner);
       }
+      // 抢锁失败，等待并轮询 Redis，尝试复用其他实例的重建结果
+      // 之前强锁没抢找，说明有其他线程也在发现这个数据不在了
+      // 且已经去查询数据库了
+      // 而这个线程要做的就是，再次查询一下Redis，看那个线程有没有吧新数据写进Redis
+      // 注意，这要重新插一下数据的版本号，因为你要查的可能是其他线程写入的新数据
+      // 如果还有老的版本号，你只能多到老数据
       String polledVersion = queryCacheVersion(key);
       CacheSnapshot cached = readRedisSnapshot(key);
       if (cached != null) {
+        // 读到了，写入MemChached,后直接返回
         shared.put(key, polledVersion, cached);
         return cached;
       }
+      // 暂停一会儿再重试，要不一直轮训，cpu撑不住
+      // 休息  两毫秒+随机毫秒
       pauseBeforeRetry();
     } while (System.nanoTime() < deadline);
+    // 到期仍没有结果，抛出“热点数据正在重建，请稍后重试”。
     throw new IllegalStateException("热点数据正在重建，请稍后重试");
   }
 
   // 持锁后二次查缓存，再执行数据库加载；仅版本与 owner 均有效时允许写回。
   private CacheSnapshot rebuildUnderLock(LoadRequest request, String lockKey, String owner) {
+    /*
+    持锁后二次查缓存，再执行数据库加载；仅版本与 owner 均有效时允许写回。
+     */
     String key = request.key;
     try {
+      // 多线程访问Redis时发现数据不存在，强锁，进行双重检查，
+      // // 本线程已经抢到锁，先再次检查 Redis，必要时才查数据库
       // 记录当前共享版本，后续缓存读取或回填都与该版本关联。
       String revision = queryCacheVersion(key);
-      CacheSnapshot cached = readRedisSnapshot(key);
+      CacheSnapshot cached = readRedisSnapshot(key);// 如果发现 JSON 不可用，会调用 invalidate(key)，这可能已经递增 Redis 版本。
+      // 所以后续要重新获取版本号
       if (cached != null) {
+        // 抢到锁后再读一次REdis，万一其他线程已经将数据写入Reids呢
+        // 从redis中读到了，写入MemChached,后直接返回
         shared.put(key, revision, cached);
         return cached;
       }
       revision = queryCacheVersion(key);
       recordCacheReadOutcome("mysql", "load");
       // 真正执行调用方提供的数据加载函数；本项目详情路径在这里回源 MySQL。
-      String json = request.source.get();
+      String json = request.source.get(); // 从数据源获取数据
       long ttlMillis =
           json.isEmpty()
-              ? calculateTtlMillisWithJitter(RedisConstants.CACHE_NULL_TTL, TimeUnit.MINUTES)
-              : request.ttlMillis;
+              ? calculateTtlMillisWithJitter(RedisConstants.CACHE_NULL_TTL, TimeUnit.MINUTES) // 缓存空值的 TTL
+              : request.ttlMillis; // 	创建 LoadRequest 时准备好的业务 TTL
       // 同时校验加载前版本与锁 owner；旧加载可返回给本次请求，但不能污染后续缓存。
+      // written 就是为了校验，一次来判断 快照对象中的cacheable字段改写什么
+      // cacheable = Redis 回填脚本是否成功返回 1;
       Long written =
           redis.execute(
+            // 执行 cacha-fill 缓存填充脚本，
+            // 若是校验失败，就返回0，若是成功就将数据写入redis,并返回1
               FILL,
               Arrays.asList(key, lockKey, key + ":version"),
               json,
@@ -308,16 +368,22 @@ public class CacheClient {
               owner);
       CacheSnapshot loaded =
           new CacheSnapshot(
-              json, System.currentTimeMillis() + ttlMillis, Long.valueOf(1).equals(written));
+              json, System.currentTimeMillis() + ttlMillis, Long.valueOf(1).equals(written));// cacheable = Redis 回填脚本是否成功返回 1;
       // 回填被版本或 owner 屏障拒绝时，只返回本次结果，不再传播到上层缓存。
       if (loaded.cacheable) {
+        // 校验通过，当前查到的数据可以写入前方的缓存
         shared.put(key, revision, loaded);
       } else {
         recordCacheReadOutcome("fill", "fenced");
       }
       return loaded;
     } finally {
-      redis.execute(UNLOCK, Collections.singletonList(lockKey), owner);
+      /*
+      无论二次检查提前返回、正常重建返回，还是查询过程中抛异常，
+      Java 都会进入这个 finally 尝试解锁。但如果 Redis 解锁调用自身失败，仍可能抛异常；
+      `finally` 不等于解锁必定成功，锁 TTL 则提供到期释放的兜底。
+       */
+      redis.execute(UNLOCK, Collections.singletonList(lockKey), owner); // 解锁
     }
   }
 
@@ -389,6 +455,8 @@ public class CacheClient {
       } else {
         if (snapshot != null) {
           // 找到了，但是快照自身已经过期，先移除
+          // 从世代号的角度声明这个数据无效了。使得原子整数：generation 增加1，
+          // 以后就不会查到旧数据了
           local.invalidate(request);
         }
         recordCacheReadOutcome("jvm", "miss");
@@ -396,6 +464,8 @@ public class CacheClient {
       }
       if (!snapshot.cacheable) {
         // 本次加载结果不允许保留在缓存中
+        // local.invalidate：移除某个 Caffeine 条目，既不会推进 generation，也不会更新 Redis 版本
+        // 它与 CacheClient.invalidate(String key) 不是同一个方法。
         local.invalidate(request);
 
       } else if (cacheGeneration == generation.get()) {
