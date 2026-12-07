@@ -141,6 +141,7 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher>
   }
 
   private String validate(Voucher v, boolean seckill) {
+    // 这里的校验主要是管理权限和商品数据是否合法；防止用户读取别人订单，是后面的订单归属校验。
     if (!canManage()) {
       return "当前账号没有演示商品管理权限";
     }

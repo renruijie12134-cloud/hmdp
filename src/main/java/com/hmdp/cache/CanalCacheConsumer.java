@@ -117,7 +117,8 @@ public class CanalCacheConsumer {
           Thread.sleep(1000);
           continue;
         }
-        CanalConnector connector =   // 创建 Canal 连接对象，指定地址、端口、实例名。最后两个空字符串是连接 Canal 时传入的用户名和密码参数。
+        // 创建 Canal 连接对象，指定地址、端口、实例名。最后两个空字符串是连接 Canal 时传入的用户名和密码参数。
+        CanalConnector connector =   
             CanalConnectors.newSingleConnector(
                 new InetSocketAddress(host, port), destination, "", "");
         active = connector;   //  // 保存当前 Canal 连接，应用关闭时可以主动断开。

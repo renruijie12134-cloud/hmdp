@@ -240,6 +240,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
   @Override
   // 串行处理当前用户的普通券下单，复用已有有效订单，新建时冻结券信息并登记生命周期。
+  // 普通券下单
+  // 串行指的是同一用户的多个请求间的串行
   public Result orderOrdinaryVoucher(Long voucherId) {
     // 从当前请求线程读取已登录用户 ID，作为后续操作的身份依据。
     Long userId = UserHolder.getUser().getId();
@@ -249,13 +251,15 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     }
     try {
       // 把回调内的数据库操作放入同一事务；正常返回提交，抛出运行时异常回滚。
-      return transactionTemplate.execute(
+      return transactionTemplate.execute( 
+          // 开启数据库事务
+          // 这里创建订单、设置到期时间、登记后续事件，都要放进同一个事务。
           tx -> {
             // 为用户与券创建稳定的数据库锁定槽位，随后即使还没有订单也能锁行。
             baseMapper.insertOrdinarySlot(userId, voucherId);
             // 锁定数据库槽位，补充分布式锁失效等情况下的并发保护。
             baseMapper.lockOrdinarySlot(userId, voucherId);
-            Voucher voucher = voucherService.getById(voucherId);
+            Voucher voucher = voucherService.getById(voucherId);  // 用户要买券，首先我要查一下，这个券在不在
             if (voucher == null
                 || voucher.getStatus() == null
                 || voucher.getStatus() != 1
@@ -263,28 +267,37 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                 || !VoucherType.ORDINARY.matches(voucher.getType())) {
               return Result.fail("普通券不存在或已下架");
             }
-            VoucherOrder existing =
+            VoucherOrder existing =     // 查询同样的订单是否已经存在了
                 query()
                     .eq("user_id", userId)
                     .eq("voucher_id", voucherId)
-                    .ne("status", OrderStatus.CANCELLED.getCode())
+                    .ne("status", OrderStatus.CANCELLED.getCode()) // cancelled 表示“已取消”
                     .orderByDesc("create_time")
                     .last("LIMIT 1")
                     .one();
             // 已有记录时核对身份或复用订单，避免消息重投、按钮重复点击导致重复建单。
-            if (existing != null) {
-              return Result.ok(existing.getId());
+            if (existing != null) {  // 一定程度上，这也实现了幂等
+              return Result.ok(existing.getId());  
             }
+            // 数据库中无相关订单
+            // 创建订单并保存快照
             VoucherOrder order = new VoucherOrder();
+            // 前面三行填写订单号、用户和券
             order.setId(redisIdWorker.nextId("order"));
             order.setUserId(userId);
             order.setVoucherId(voucherId);
+            // snapshot() 保存下单时这个券的信息，防止以后店家修改券而影响你现在买的券的信息
             snapshot(order, voucher);
             // 免费券直接领取；付费券只创建待支付订单，不能冒充支付成功。
             order.setStatus(initialOrderStatus(voucher));
             if (!save(order)) {
               return Result.fail("创建订单失败");
             }
+            // 随后登记创建事件和到期任务
+            /*
+            登记事件只是把记录写进数据库，但并不等于此刻已经发出了消息。
+            项目之后会由 Relay 投递消息。这种做法叫 Outbox，可以先理解为“数据库里的待发送箱”。
+            */
             lifecycle.registerOrderCreatedEventAndDeadline(order.getId());
             return Result.ok(order.getId());
           });
@@ -297,6 +310,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
   @Override
   // 查询订单后核对当前用户归属，优先使用下单快照组装展示详情。
   public Result queryMyOrder(Long orderId) {
+    // 用户查询自己的某条订单详情
     VoucherOrder order = getById(orderId);
     // 从当前请求线程读取已登录用户 ID，作为后续操作的身份依据。
     if (order == null || !UserHolder.getUser().getId().equals(order.getUserId())) {
@@ -305,6 +319,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     Map<String, Object> detail = BeanUtil.beanToMap(order);
     Voucher voucher = voucherService.getById(order.getVoucherId());
     if (voucher != null) {
+      // 优先显示订单快照；旧订单没有快照时，再兼容读取当前券的信息。
       detail.put(
           "voucherType",
           order.getVoucherTypeSnapshot() == null
@@ -325,6 +340,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
   @Override
   public Result queryMyVoucherOrder(Long voucherId) {
+    // 查询当前用户对某张券的最新订单，没有排除已取消订单。
     VoucherOrder order =
         query()
             // 从当前请求线程读取已登录用户 ID，作为后续操作的身份依据。
@@ -339,6 +355,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
   @Override
   // 分页读取本人订单，批量加载券资料，避免逐个订单重复查询优惠券。
   public Result queryMyOrders(Integer page, boolean heldOnly) {
+    // 分页查询本人订单，每页 20 条；`heldOnly=true` 时只查询状态为 2 的订单。
     if (page == null || page < 1 || page > 10000) {
       return Result.fail("分页参数无效");
     }
@@ -420,6 +437,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
             return Result.fail("支付金额不匹配，请重新查询");
           }
           if (OrderStatus.PAID.matches(order.getStatus())) {
+            // 已经付款时，重复请求返回成功。
             return Result.ok(orderId.toString());
           }
           if (!OrderStatus.UNPAID.matches(order.getStatus())) {
@@ -453,6 +471,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
   @Override
   // 核对本人未付款普通券订单，以条件更新取消，并登记关闭事件。
   public Result cancelUnpaidOrdinaryOrder(Long orderId) {
+  // 主动取消：关闭这笔未付款订单
+    
     // 把回调内的数据库操作放入同一事务；正常返回提交，抛出运行时异常回滚。
     return transactionTemplate.execute(
         tx -> {

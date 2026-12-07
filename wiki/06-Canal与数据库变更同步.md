@@ -348,7 +348,7 @@ SELECT id,name FROM tb_shop WHERE id = 你的演示店铺ID;
 
 1. 打开店铺，确认缓存已经产生。
 2. 使用数据库工具修改该店铺的测试名称，不走 Java 写接口。
-3. 观察 Canal/Java 日志、CDC 检查点和缓存失效指标。
+3. 观察 Canal/Java 日志、<mark style="background: #ffb8eb;">CDC 检查点</mark>和缓存失效指标。
 4. 刷新页面，等待消费和短缓存过期后确认新名称。
 5. 恢复原值，再确认恢复也可以传播。
 
