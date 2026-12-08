@@ -50,7 +50,9 @@ public class OrderLifecycleServiceImpl implements IOrderLifecycleService {
     Long userId = ((Number) row.get("user_id")).longValue();
     outbox.appendBusinessEvent("ORDER_CREATED", orderId, userId); // 登记普通业务事件
     if (row.get("expire_at") != null) {
-      outbox.appendOrderExpirationEvent(orderId, userId, (Timestamp) row.get("expire_at"));// 专门登记“到期检查订单”的定时任务。
+      //专门登记“到期检查订单”的定时任务。
+      outbox.appendOrderExpirationEvent(orderId, userId, (Timestamp) row.get("expire_at"));
+
     }
     /*
     登记事件只是把记录写进数据库，并不等于此刻已经发出了消息。

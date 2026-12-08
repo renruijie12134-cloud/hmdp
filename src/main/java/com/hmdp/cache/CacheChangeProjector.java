@@ -64,9 +64,9 @@ public class CacheChangeProjector {
 
   public boolean isRelevantEntry(CanalEntry.Entry entry) {
     // 判断这个事件归不归我管
-    return entry.getEntryType() == CanalEntry.EntryType.ROWDATA   // 是承载表变更内容的条目
-        && schema.equals(entry.getHeader().getSchemaName())  // 来自我们关注的数据库
-        && WATCHED_TABLES.contains(entry.getHeader().getTableName());  // 	来自三张目标表之一
+    return entry.getEntryType() == CanalEntry.EntryType.ROWDATA   //是承载表变更内容的条目
+        && schema.equals(entry.getHeader().getSchemaName())  //来自我们关注的数据库
+        && WATCHED_TABLES.contains(entry.getHeader().getTableName());  //来自三张目标表之一
   }
 
   /**
@@ -155,7 +155,8 @@ public class CacheChangeProjector {
     Set<String> shopIds = new HashSet<>();
     shopIds.add(before.get("shop_id"));
     shopIds.add(after.get("shop_id"));
-    shopIds.remove(null); // 新增时可能没有 before，删除时可能没有 after，对应 get("shop_id") 会返回 null。它不是实际店铺 ID，需要移除。
+    //新增时可能没有 before，删除时可能没有 after，对应 get("shop_id") 会返回 null。它不是实际店铺 ID，需要移除。
+    shopIds.remove(null);
     for (String shopId : shopIds) {
       cache.invalidate("cache:voucher-list:" + Long.parseLong(shopId));
     }
