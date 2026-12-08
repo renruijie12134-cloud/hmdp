@@ -31,7 +31,8 @@ pipeline {
                     git --version
                     docker info >/dev/null
                     docker compose version
-                    test -f dev/docker-compose.yml -f dev/docker-compose.local.yml
+                    test -f dev/docker-compose.yml
+                    test -f dev/docker-compose.local.yml
                     test -d ../nginx-1.18.0/html/hmdp/imgs
                 '''
             }
