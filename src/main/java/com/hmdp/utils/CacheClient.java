@@ -233,10 +233,10 @@ public class CacheClient {
     }
     /*
     获取 key 的剩余 TTL，单位是毫秒。常见返回值：
-    正数，   例如 5000	还剩约 5 秒到期
-    0	      剩余时间极短
-    -1	    key 存在，但没有设置过期时间
-    -2	    key 不存在
+    正数，例如 5000：还剩约 5 秒到期
+    0：剩余时间极短
+    -1：key 存在，但没有设置过期时间
+    -2：key 不存在
 
     你要再读一遍可key：Long ttlMillis = redis.getExpire(key, TimeUnit.MILLISECONDS);
     以防出现
@@ -353,7 +353,7 @@ public class CacheClient {
           json.isEmpty()
             // // 缓存空值的 TTL
               ? calculateTtlMillisWithJitter(RedisConstants.CACHE_NULL_TTL, TimeUnit.MINUTES)
-              : request.ttlMillis; // 	创建 LoadRequest 时准备好的业务 TTL
+              : request.ttlMillis; // 创建 LoadRequest 时准备好的业务 TTL
       // 同时校验加载前版本与锁 owner；旧加载可返回给本次请求，但不能污染后续缓存。
       // written 就是为了校验，一次来判断 快照对象中的cacheable字段改写什么
       // cacheable = Redis 回填脚本是否成功返回 1;
