@@ -199,10 +199,9 @@ public class CacheClient {
   private boolean isUsableCachePayload(String json) {
     /*
     这个方法用于判断：从缓存读到的字符串，是否可以继续作为缓存数据使用。
-
-    空字符串 ""，表示缓存的“数据不存在”	true--针对缓存穿透
-    普通 JSON，没有 expireTime	解析成功后返回 true
-    带 expireTime 的逻辑过期 JSON	尚未到期返回 true，否则 false
+    空字符串 ""，表示缓存的“数据不存在”true--针对缓存穿透
+    普通 JSON，没有 expireTime：解析成功后返回 true
+    带 expireTime 的逻辑过期 JSON：尚未到期返回 true，否则 false
      */
     if (json.isEmpty()) {
       return true;
@@ -337,7 +336,8 @@ public class CacheClient {
       // // 本线程已经抢到锁，先再次检查 Redis，必要时才查数据库
       // 记录当前共享版本，后续缓存读取或回填都与该版本关联。
       String revision = queryCacheVersion(key);
-      CacheSnapshot cached = readRedisSnapshot(key);// 如果发现 JSON 不可用，会调用 invalidate(key)，这可能已经递增 Redis 版本。
+      // // 如果发现 JSON 不可用，会调用 invalidate(key)，这可能已经递增 Redis 版本。
+      CacheSnapshot cached = readRedisSnapshot(key);
       // 所以后续要重新获取版本号
       if (cached != null) {
         // 抢到锁后再读一次REdis，万一其他线程已经将数据写入Reids呢
@@ -351,7 +351,8 @@ public class CacheClient {
       String json = request.source.get(); // 从数据源获取数据
       long ttlMillis =
           json.isEmpty()
-              ? calculateTtlMillisWithJitter(RedisConstants.CACHE_NULL_TTL, TimeUnit.MINUTES) // 缓存空值的 TTL
+            // // 缓存空值的 TTL
+              ? calculateTtlMillisWithJitter(RedisConstants.CACHE_NULL_TTL, TimeUnit.MINUTES)
               : request.ttlMillis; // 	创建 LoadRequest 时准备好的业务 TTL
       // 同时校验加载前版本与锁 owner；旧加载可返回给本次请求，但不能污染后续缓存。
       // written 就是为了校验，一次来判断 快照对象中的cacheable字段改写什么
@@ -368,7 +369,8 @@ public class CacheClient {
               owner);
       CacheSnapshot loaded =
           new CacheSnapshot(
-              json, System.currentTimeMillis() + ttlMillis, Long.valueOf(1).equals(written));// cacheable = Redis 回填脚本是否成功返回 1;
+            // // cacheable = Redis 回填脚本是否成功返回 1;
+              json, System.currentTimeMillis() + ttlMillis, Long.valueOf(1).equals(written));
       // 回填被版本或 owner 屏障拒绝时，只返回本次结果，不再传播到上层缓存。
       if (loaded.cacheable) {
         // 校验通过，当前查到的数据可以写入前方的缓存

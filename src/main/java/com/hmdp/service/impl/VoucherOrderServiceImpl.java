@@ -90,6 +90,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
   @Override
   // 异步履约的落库入口，复用订单创建流程，由下层负责锁与事务。
   public void persistSeckill(VoucherOrder order) {
+  // 异步履约，把数据写入数据库
     createVoucherOrder(order);
   }
 
@@ -97,12 +98,24 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
   protected void createVoucherOrder(VoucherOrder voucherOrder) {
     Long userId = voucherOrder.getUserId();
     Long voucherId = voucherOrder.getVoucherId();
-    RLock lock = redissonClient.getLock("lock:order:" + userId);
+    RLock lock = redissonClient.getLock("lock:order:" + userId);  // 加锁，让同一用户的订单创建尽量串行执行。
     if (!lock.tryLock()) {
+      // 拿不到锁时抛异常，把任务保留下来重试。不能直接认定这个用户下单失败
       throw new IllegalStateException("订单锁忙，保留消息重试");
     }
     try {
       // 把回调内的数据库操作放入同一事务；正常返回提交，抛出运行时异常回滚。
+      /*
+      锁定并检查预约
+          ↓
+      检查订单是否已存在
+          ↓
+      扣减数据库库存
+          ↓
+      保存正式订单
+          ↓
+      把预约标记为 SUCCESS
+      */
       transactionTemplate.execute(
           status -> {
             if (coordinator != null && !coordinator.lockReservationForFulfillment(voucherOrder)) {
@@ -162,12 +175,14 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
   @Override
   // 由 Lua 原子检查活动、库存和重复资格，并写入异步订单消息；成功后返回受理编号。
   public Result seckillVoucher(Long voucherId) {
+    // 秒杀入口，利用LUA判断用户是否具备购买资格，有资格的话就把相关信息写到Redis stream中
+    // Redis stream中的数据由SeckillServiceImpl.java创建的线程作为消费者处理
     if (voucherId == null || voucherId <= 0) {
       return Result.fail("秒杀券参数无效");
     }
     // 从当前请求线程读取已登录用户 ID，作为后续操作的身份依据。
     Long userId = UserHolder.getUser().getId();
-    long orderId = redisIdWorker.nextId("order");
+    long orderId = redisIdWorker.nextId("order");// 提前生成一个订单号
     // 1.执行lua脚本
     long started = System.nanoTime();
     Long result;
@@ -175,13 +190,13 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
       result =
           stringRedisTemplate.execute(
               SECKILL_SCRIPT,
-              Arrays.asList(
-                  "seckill:stock:" + voucherId,
-                  "seckill:order:" + voucherId,
-                  "stream.orders",
-                  "seckill:activity:" + voucherId,
-                  "seckill:requests:" + voucherId,
-                  "seckill:request:" + orderId),
+            Arrays.asList(
+              "seckill:stock:" + voucherId, // 剩余可预占库存
+              "seckill:order:" + voucherId, // 已有资格的用户 Set
+              "stream.orders", // 后台待处理消息
+              "seckill:activity:" + voucherId, // 活动状态、起止时间
+              "seckill:requests:" + voucherId, // 用户与订单号的对应关系
+              "seckill:request:" + orderId), // 本次请求状态
               voucherId.toString(),
               userId.toString(),
               String.valueOf(orderId));
@@ -216,6 +231,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                 .opsForHash()
                 .get("seckill:requests:" + voucherId, userId.toString());
         if (original != null) {
+          // 找到原订单号，就返回原编号
           return Result.ok(Long.parseLong(original.toString()));
         }
         VoucherOrder existing =
@@ -251,7 +267,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     }
     try {
       // 把回调内的数据库操作放入同一事务；正常返回提交，抛出运行时异常回滚。
-      return transactionTemplate.execute( 
+      return transactionTemplate.execute(
           // 开启数据库事务
           // 这里创建订单、设置到期时间、登记后续事件，都要放进同一个事务。
           tx -> {
@@ -277,7 +293,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                     .one();
             // 已有记录时核对身份或复用订单，避免消息重投、按钮重复点击导致重复建单。
             if (existing != null) {  // 一定程度上，这也实现了幂等
-              return Result.ok(existing.getId());  
+              return Result.ok(existing.getId());
             }
             // 数据库中无相关订单
             // 创建订单并保存快照
@@ -472,7 +488,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
   // 核对本人未付款普通券订单，以条件更新取消，并登记关闭事件。
   public Result cancelUnpaidOrdinaryOrder(Long orderId) {
   // 主动取消：关闭这笔未付款订单
-    
+
     // 把回调内的数据库操作放入同一事务；正常返回提交，抛出运行时异常回滚。
     return transactionTemplate.execute(
         tx -> {

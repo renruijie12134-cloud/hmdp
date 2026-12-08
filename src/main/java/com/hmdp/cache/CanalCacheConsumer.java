@@ -28,30 +28,30 @@ public class CanalCacheConsumer {
   // 这个类的职责：从 Canal 领取数据库变更，交给缓存处理器处理，处理成功后再确认。
 
   @Resource
-  private ICacheCheckpointService cacheCheckpointService;   // 把消费进度写入数据库，供排查和观察
+  private ICacheCheckpointService cacheCheckpointService;// 把消费进度写入数据库，供排查和观察
  // 项目把“从数据变化推导出缓存操作”的过程叫投影 projector 就是投影
-  private final CacheChangeProjector projector;   // 分析变更，决定让哪些缓存失效、哪些数据需要重新加载
-  private final RedissonClient redisson;         // 使用 Redis 分布式锁，协调多个应用实例
-  private final MeterRegistry metrics;          // 记录连接状态、成功批次数、延迟等监控数据
+  private final CacheChangeProjector projector;// 分析变更，决定让哪些缓存失效、哪些数据需要重新加载
+  private final RedissonClient redisson; // 使用 Redis 分布式锁，协调多个应用实例
+  private final MeterRegistry metrics; // 记录连接状态、成功批次数、延迟等监控数据
 
   // 下面是配置项： 配置项：去哪里连接 Canal
   // 这种语法表示：读取 hmdp.cdc.enabled 配置；没有配置时，使用冒号后面的默认值 fals
   // 下面的语法都一样，读取定义好的配置，没有配置时，使用冒号后面的默认值
-  @Value("${hmdp.cdc.enabled:false}")   // 是否开启消费者
-  private boolean enabled;             
+  @Value("${hmdp.cdc.enabled:false}") // 是否开启消费者
+  private boolean enabled;
 
-  @Value("${hmdp.cdc.host:127.0.0.1}")  // 	Canal 服务的地址
+  @Value("${hmdp.cdc.host:127.0.0.1}")  // Canal 服务的地址
   private String host;
 
   @Value("${hmdp.cdc.port:11111}")   // Canal 服务的端口
   private int port;
 
-  @Value("${hmdp.cdc.destination:example}")  // 	要连接的 Canal 实例名称
+  @Value("${hmdp.cdc.destination:example}")  // 要连接的 Canal 实例名称
   private String destination;
 
   @Value("${hmdp.cdc.schema:hmdp}")      // 要关注的 MySQL 数据库名称
   private String schema;
-  
+
   // 设计两个状态变量：供监控查看
   private final AtomicLong connected = new AtomicLong();  // `0` 表示未连接或未就绪，`1` 表示连接并完成订阅初始化。
   private final AtomicLong lastPoll = new AtomicLong();    // 记录最近一次完成拉取调用的时间。
@@ -103,7 +103,7 @@ public class CanalCacheConsumer {
   为什么需要锁
   假设你启动两份魔改点评应用，两份都会创建这个消费者。这个锁用于协调它们，尽量让一个实例承担当前 destination 的消费工作。
   锁在消费期间持续持有，并不是每领取一批就释放一次。
-  
+
   connect()：连接 Canal。
   subscribe(...)：订阅指定数据库下的三张表。
   rollback()：把当前订阅中尚未确认的读取进度退回，准备重新领取。
@@ -118,7 +118,7 @@ public class CanalCacheConsumer {
           continue;
         }
         // 创建 Canal 连接对象，指定地址、端口、实例名。最后两个空字符串是连接 Canal 时传入的用户名和密码参数。
-        CanalConnector connector =   
+        CanalConnector connector =
             CanalConnectors.newSingleConnector(
                 new InetSocketAddress(host, port), destination, "", "");
         active = connector;   //  // 保存当前 Canal 连接，应用关闭时可以主动断开。
@@ -131,7 +131,8 @@ public class CanalCacheConsumer {
             // 内循环，持续拉取批次
             // 拉取但暂不确认，确保失效操作与检查点成功前仍可重放本批次。
             // 向 Canal 领取一批消息，指定批次大小为 200、等待超时为 1 秒，但先不确认处理成功。
-            Message batch = connector.getWithoutAck(200, 1L, TimeUnit.SECONDS); // “先把这一批变化交给我，但先别认为我已经处理成功。”
+            // “先把这一批变化交给我，但先别认为我已经处理成功。”
+            Message batch = connector.getWithoutAck(200, 1L, TimeUnit.SECONDS);
             /*
             处理流程是：
             拉取一批变化
@@ -190,7 +191,7 @@ public class CanalCacheConsumer {
     */
     try {
       // 之所以用try,是因为这个处理批次，在处理是可能某一步处理失败
-      // 这就需要在 catch  中做处理了  
+      // 这就需要在 catch  中做处理了
       boolean relevant = false;  // 这一批是否包含本项目关注的目标事件。
       for (CanalEntry.Entry entry : batch.getEntries()) {
         if (projector.isRelevantEntry(entry)) {
@@ -207,7 +208,8 @@ public class CanalCacheConsumer {
         return;
       }
       // 保存检查点，再 ACK
-      CanalEntry.Header tail = batch.getEntries().get(batch.getEntries().size() - 1).getHeader();  // 头部可以理解为事件的“标签”，包含日志文件名、位置、时间等信息。
+      // 头部可以理解为事件的“标签”，包含日志文件名、位置、时间等信息。
+      CanalEntry.Header tail = batch.getEntries().get(batch.getEntries().size() - 1).getHeader();
       // 先持久保存已处理的日志位置，再确认 Canal 批次；中途失败允许重新执行失效。
       cacheCheckpointService.saveCheckpoint(
           destination,

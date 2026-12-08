@@ -139,9 +139,9 @@ public class SeckillServiceImpl implements ISeckillService {
   }
 
   // 依赖注入完成后执行初始化，此时可使用容器提供的依赖。
-  @PostConstruct
+  @PostConstruct  // 表示 Spring 初始化这个 Bean 后执行 start()。
   public void start() {
-    redis.execute(
+    redis.execute( // 相当于：XGROUP CREATE stream.orders g1 0 MKSTREAM，创建消费者组g1去从0开始消费 stream.order 队列
         (RedisCallback<Object>)
             connection -> {
               try {
@@ -151,7 +151,7 @@ public class SeckillServiceImpl implements ISeckillService {
                     bytes(STREAM),
                     bytes(GROUP),
                     bytes("0"),
-                    bytes("MKSTREAM"));
+                    bytes("MKSTREAM"));// Stream 不存在时创建
               } catch (RuntimeException e) {
                 if (!hasMessage(e, "BUSYGROUP")) {
                   throw e;
@@ -179,6 +179,7 @@ public class SeckillServiceImpl implements ISeckillService {
       }
     }
     if (enabled) {
+      // 启动后后台线程
       running = true;
       executor.submit(this::consumeOrderStreamMessages);
     }
@@ -214,6 +215,7 @@ public class SeckillServiceImpl implements ISeckillService {
                 .opsForStream()
                 .read(
                     Consumer.from(GROUP, consumer),
+                  // 以 g1 组中当前 worker 的身份，一次最多读 10 条新消息；暂时没有消息，就阻塞等待最多 1 秒。
                     StreamReadOptions.empty().count(10).block(Duration.ofSeconds(1)),
                     StreamOffset.create(STREAM, ReadOffset.lastConsumed()));
         if (records != null) {
@@ -223,7 +225,7 @@ public class SeckillServiceImpl implements ISeckillService {
         }
         // XCLAIM transfers idle entries from any dead/slow consumer, not just this worker's
         // own PEL.
-        reclaimPending();
+        reclaimPending();  // 扫描消费者的pending队列
         pendingSize.set(redis.opsForStream().pending(STREAM, GROUP).getTotalPendingMessages());
       } catch (RuntimeException e) {
         if (!running) {
@@ -251,6 +253,11 @@ public class SeckillServiceImpl implements ISeckillService {
 
   // 分页扫描 PEL，按投递次数计算退避，对空闲足够久的消息执行认领和重试。
   private void reclaimPending() {
+  /*
+    函数会会分页扫描消费者的pending清单，对空闲达到阈值的消息执行 XCLAIM，转交当前 worker 继续处理。
+    随重试次数增加等待时间，避免故障消息被不停重试。
+    轮转扫描位置，避免一直盯着前面的消息。
+  */
     Range<String> range =
         "-".equals(pendingCursor) ? Range.unbounded() : Range.leftOpen(pendingCursor, "+");
     PendingMessages pending = redis.opsForStream().pending(STREAM, GROUP, range, 50);
@@ -308,10 +315,13 @@ public class SeckillServiceImpl implements ISeckillService {
               .setId(parsePositiveLongField(value, "id"))
               .setUserId(parsePositiveLongField(value, "userId"))
               .setVoucherId(parsePositiveLongField(value, "voucherId"));
-      registerAndValidateReservation(order);
+      registerAndValidateReservation(order); // 向数据库保存持久预约信息
       reservationMatched = true;
+
+      // Outbox：先把后续任务写到数据库，再 ACK
       if (ReservationState.PROCESSING.matches(queryReservationState(order.getId()))) {
         if (mqEnabled && mqSeckill) {
+        // mqEnabled:开启 MQ 交接时,在数据库事务里登记一条 SECKILL_FULFILL 任务。
           enqueueFulfillmentTask(order);
           // The durable outbox owns delivery now. Preserve the Lua PROCESSING display
           // state.
@@ -496,6 +506,9 @@ public class SeckillServiceImpl implements ISeckillService {
    * <p>INSERT IGNORE 只避免重复写入，不能证明消息身份正确；冲突消息必须单独隔离。
    */
   private void registerAndValidateReservation(VoucherOrder order) {
+
+     // 向数据库持久化预约信息
+     // 相当于：数据库现在也记住了：订单 9001 对应用户 100、券 10，需要继续处理。
     seckillReservationMapper.insertReservation(
         order.getId(), order.getVoucherId(), order.getUserId());
     SeckillReservation reservation = seckillReservationMapper.selectReservation(order.getId());
