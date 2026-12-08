@@ -31,7 +31,7 @@ pipeline {
                     git --version
                     docker info >/dev/null
                     docker compose version
-                    test -f dev/docker-compose.yml
+                    test -f dev/docker-compose.yml -f dev/docker-compose.local.yml
                     test -d ../nginx-1.18.0/html/hmdp/imgs
                 '''
             }
@@ -66,10 +66,10 @@ pipeline {
                 sh '''
                     set -eu
                     docker compose -p hmdp-jenkins \
-                      -f dev/docker-compose.yml up -d
+                      -f dev/docker-compose.yml -f dev/docker-compose.local.yml up -d
 
                     docker compose -p hmdp-jenkins \
-                      -f dev/docker-compose.yml \
+                      -f dev/docker-compose.yml -f dev/docker-compose.local.yml \
                       up -d --no-deps --force-recreate java web
                 '''
             }
@@ -93,7 +93,7 @@ pipeline {
 
                     echo "服务启动超时，请检查日志"
                     docker compose -p hmdp-jenkins \
-                      -f dev/docker-compose.yml ps -a
+                      -f dev/docker-compose.yml -f dev/docker-compose.local.yml ps -a
                     exit 1
                 '''
             }
