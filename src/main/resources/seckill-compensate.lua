@@ -22,3 +22,7 @@ redis.call('INCR',KEYS[1])
 -- 同步失败展示状态；数据库预约状态由 Java 事务维护。
 redis.call('HSET',KEYS[4],'state','FAILED')
 return 1
+-- 删除用户与旧订单的关联
+-- 移除旧购买资格
+-- 归还一张 Redis 库存
+-- 把旧请求标记为 FAILED

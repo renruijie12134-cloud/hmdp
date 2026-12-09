@@ -2,10 +2,10 @@
 
 [返回目录](README.md) · [上一章](08-秒杀Lua与RedisStream.md) · [下一章：Kafka 热榜](10-Kafka行为分析与热榜.md)
 
-**本章学习目标**：先证明直接“保存后发消息”的两个故障窗口，再读数据库任务、租约认领与 Inbox 消费。最后看分批 Feed 和延迟关单。读完应能解释为什么允许重发，却不能重复造成指定业务效果。
+{==**本章学习目标**：先证明<mark style="background: #ffb8eb;">直接“保存后发消息”的两个故障窗口</mark>，再读数据库任务、租约认领与 Inbox 消费。最后<mark style="background: #ffb8eb;">看分批 Feed</mark> 和<mark style="background: #ffb8eb;">延迟关单</mark>。读完应能解释为什么允许重发，却不能重复造成指定业务效果。==}{>>核心就一句话：保证已经发生的业务事实能够得到正确的后续处理。<<}
 
 **本章导航**
-
+    
 - [1. 为什么数据库成功后发消息仍可能丢](#section-01)
 - [2. 两条通道怎样分工](#section-02)
 - [3. Outbox 的关键字段](#section-03)
@@ -46,15 +46,15 @@
 
 假设发布笔记先写数据库，随后发消息让后台推送粉丝。数据库刚提交，Java 就退出，消息还没发，笔记存在但粉丝一直看不到动态。
 
-换成先发消息也有问题：消息已经消费，数据库事务后来失败，用户却看到了不存在的笔记。可靠事件需要把“业务事实”和“待发送任务”一起持久化。
+换成先发消息也有问题：消息已经消费，数据库事务后来失败，用户却看到了不存在的笔记。{==<mark style="background: #ffb86c;">可靠事件需要把“业务事实”和“待发送任务”一起持久化。</mark>==}{>>实现方法：<br>1:将“业务事实”和“待发送任务”放到同一个MySQL事务里<br>2:参考08，“业务事实”和“待发送任务”并不在同一个事务里，但是可以通过Redis Stream的ACK来保证两者的持久化<<}
 
-当前用本地事务 Outbox：在同一 MySQL 事务写业务表与 `tb_business_outbox`。后台 Relay 扫描任务并发送 RocketMQ，失败继续使用原事件 ID 重试。它不是 RocketMQ 事务消息实现，也不是数据库与 Broker 的分布式事务。
+当前用本地事务 Outbox：在同一 MySQL 事务写业务表与 `tb_business_outbox`。<mark style="background: #bbfabb;">后台 Relay 扫描任务并发送 RocketMQ，失败继续使用原事件 ID 重试</mark>。它不是 RocketMQ 事务消息实现，也不是数据库与 Broker 的分布式事务。
 
 <a id="section-02"></a>
 
-## 2. 两条通道怎样分工
+## 2. {==<mark style="background: #ffb8eb;">两条通道怎样分工</mark>==}{>>为什么这样分工<<}
 
-RocketMQ 负责需要业务恢复与确认的任务：Feed、关注/点赞投影、媒体删除、缓存失效、活动发布、秒杀履约、订单事件与到期关单。Kafka 负责行为分析，详见下一章。
+<mark style="background: #abf7f7;">RocketMQ 负责需要业务恢复与确认的任务</mark>：Feed、关注/点赞投影、媒体删除、缓存失效、活动发布、秒杀履约、订单事件与到期关单。<mark style="background: #abf7f7;">Kafka 负责行为分析</mark>，详见下一章。
 
 当前代码：[BusinessOutboxServiceImpl](../src/main/java/com/hmdp/service/impl/BusinessOutboxServiceImpl.java)、[OutboxRelayServiceImpl](../src/main/java/com/hmdp/service/impl/OutboxRelayServiceImpl.java)、[RocketMqTransport](../src/main/java/com/hmdp/messaging/RocketMqTransport.java)、[BusinessEventServiceImpl](../src/main/java/com/hmdp/service/impl/BusinessEventServiceImpl.java)。
 
@@ -62,27 +62,27 @@ RocketMQ 负责需要业务恢复与确认的任务：Feed、关注/点赞投影
 
 ## 3. Outbox 的关键字段
 
-| 字段 | 用途 |
-| --- | --- |
-| id | 稳定业务事件号，重试不换号 |
-| kind / aggregate_id / user_id | 事件类型、业务对象与相关用户 |
-| state / attempts / next_attempt_at | 状态、尝试次数、下次可执行时间 |
-| lease_owner / lease_until | 哪次 worker 批次暂时持有处理权 |
-| sent_at / consumed_at | 发送确认与消费完成时间 |
-| deliver_at | 定时任务目标时间 |
-| cursor_id | Feed 等分批工作进度 |
-| idempotency_key | 秒杀持久交接唯一业务键 |
-| last_error | 最近错误，便于复核 |
+| 字段                                 | 用途                  |
+| ---------------------------------- | ------------------- |
+| id                                 | 稳定业务事件号，重试不换号       |
+| kind / aggregate_id / user_id      | 事件类型、业务对象与相关用户      |
+| state / attempts / next_attempt_at | 状态、尝试次数、下次可执行时间     |
+| lease_owner / lease_until          | 哪次 worker 批次暂时持有处理权 |
+| sent_at / consumed_at              | 发送确认与消费完成时间         |
+| deliver_at                         | 定时任务目标时间            |
+| cursor_id                          | Feed 等分批工作进度        |
+| idempotency_key                    | 秒杀持久交接唯一业务键         |
+| last_error                         | 最近错误，便于复核           |
 
-业务 eventId 不等于 RocketMQ broker messageId。一次业务重试可能对应多个 Broker 消息，但业务身份保持不变。事件目前包含对同一数据库任务的引用，若以后拆成独立微服务，必须设计足够完整、兼容演进的消息契约。
+业务 eventId 不等于 RocketMQ broker messageId。{==一次业务重试可能对应多个 Broker 消息，但业务身份保持不变==}{>>eventid就这多条消息的业务身份<br>因为重试的原因，多个Broker消息可能共用一个eventid<<}。事件目前包含对同一数据库任务的引用，若以后拆成独立微服务，必须设计足够完整、兼容演进的消息契约。
 
 <a id="section-04"></a>
 
-## 4. Relay 如何允许多个 worker 同时运行
+## {==4. <mark style="background: #ffb8eb;">Relay 如何允许多个 worker 同时运行</mark>==}{>>这一段我都看不懂<<}
 
 Relay 在短数据库事务中通过 `FOR UPDATE SKIP LOCKED` 获取一批可执行任务，默认约 20 条；给它们设置批次 UUID owner 和约 60 秒租约，然后提交。网络发消息在事务外执行，避免长时间占数据库行锁。
 
-每次实际处理会核对/续期租约，状态写回带 owner 条件。即使旧 worker 暂停后恢复，它也不应覆盖后来接管者的状态。这叫租约 fencing；只判断“任务现在是 SENDING”不足以识别持有者。
+每次实际处理会核对/续期租约，{==状态写回带 owner 条件==}{>>这就类似于防止锁误删<br>这个owner在这里就是为了防止旧worker暂停恢复后修改outbox状态<<}。即使旧 worker 暂停后恢复，它也不应覆盖后来接管者的状态。这叫租约 fencing；只判断“任务现在是 SENDING”不足以识别持有者。
 
 MySQL 8 支持这里使用的 `SKIP LOCKED`。项目的完整开发环境用 MySQL 8；不要仅根据旧课程连接器版本以为任意 MySQL 5.7 都能原样运行当前扩展 SQL。
 
@@ -96,11 +96,11 @@ MySQL 8 支持这里使用的 `SKIP LOCKED`。项目的完整开发环境用 MyS
 
 发送错误会记录原因，按退避规则回到 PENDING，当前自动发送失败约 10 次后进入 REVIEW。已经 SENT 但到期后较长时间没有消费确认的任务也会被定期检查，使用原 ID 重新驱动。默认检查阈值约 300 秒，未来定时任务在目标时间前不应被误判。
 
-重复发送是允许的；下游必须防重复。自动重试有限，REVIEW 必须让管理员能看见。
-
+<mark style="background: #ffb86c;">重复发送是允许的；下游必须防重复。自动重试有限，REVIEW 必须让管理员能看见。
+</mark>
 <a id="section-06"></a>
 
-## 6. 消费端 Inbox 怎么防重复
+## 6. {==<mark style="background: #ffb8eb;">消费端 Inbox 怎么防重复</mark>==}{>>通过互斥锁控制+inbox实现数据库场景下的消费者重复操作的幂等<br>但是其他场景，如Redis，就不能靠互斥锁+Inbox实现消费者重复操作的幂等了<<}
 
 ```text
 收到消息 → 核对事件与目标组
@@ -111,29 +111,50 @@ MySQL 8 支持这里使用的 `SKIP LOCKED`。项目的完整开发环境用 MyS
 
 当前先锁定持久事件行再检查 Inbox，处理效果与新增 Inbox 在同一事务提交。重复消息已经有该组 Inbox 时，不再重复完成数据库副作用；唯一主键作为最后约束。消费成功后 ACK 失败导致消息重投，也是正常场景。
 
-逻辑组按照职责分为 feed、relations、media、cache、activities、fulfillment、orders、deadlines。分组并不是让每个消费者都执行所有事件；RocketMQ Tag 和订阅约束让各组处理对应类别。
+{==<mark style="background: #ffb8eb;">逻辑组</mark>==}{>>这是什么东西<br>答：RocketMQ的Topic，Tag,key<<}按照职责分为 feed、relations、media、cache、activities、fulfillment、orders、deadlines。分组并不是让每个消费者都执行所有事件；RocketMQ Tag 和订阅约束让各组处理对应类别。
 
-对 Redis 与文件的外部效果，Inbox 的 MySQL 事务不能自动回滚它们。例如文件已删除但事务提交失败，重试删除应该仍安全。因此需要幂等外部操作、状态校验和读取当前事实，不能把 Inbox 称为所有组件端到端 Exactly Once。
+{==对 Redis 与文件的外部效果，Inbox 的 MySQL 事务不能自动回滚它们==}{>>因为Inbox在数据库里，MySQL和Redis不是同一个系统，总是把两者放在同一个事务里，如果事务处理失败，也无法回滚对Redis的操作<<}。例如文件已删除但事务提交失败，重试删除应该仍安全。因此需要幂等外部操作、状态校验和读取当前事实，不能把 Inbox 称为所有组件端到端 Exactly Once。
 
 非法、无法解释或冲突消息会记录 `tb_message_failure`，记录 Broker ID、逻辑组和原因供复核。不是无限悄悄忽略，也不是把未知消息当成成功业务。
 
+ |   |   |
+|---|---|
+|业务模块|可靠消息用途|
+|社区笔记|Feed 推送|
+|关注与点赞|Redis 关系投影|
+|媒体管理|文件删除|
+|多级缓存|缓存失效|
+|秒杀活动|活动发布|
+|秒杀订单|正式履约|
+|普通订单|创建、支付、关闭事件|
+|订单超时|延迟关单|
 <a id="section-07"></a>
 
-## 7. 乱序如何处理
+## {==7. 乱序如何处理==}{>>乱序产生的原因：发送重试、网络延迟或消费者处理速度不同，实际消费顺序<<}
+
+## {==**如何解决？**==}{>>每次数据变化后都从数据库中查数据长什么样子<<}
+
+并不要求所有关系事件严格按照发生顺序执行。
+
+而是将关系事件理解成一种通知：
+
+> 这个用户的关注关系发生过变化，<mark style="background: #ffb86c;">请重新检查当前数据库事实</mark>，并更新 Redis 投影。每次数据变化后都从数据库中查数据长什么样子
 
 关注后迅速取消，两个 FOLLOW 事件到达次序可能与发生次序不同。如果直接执行消息中的“关注/取消”动作，旧消息最后到达就会让缓存错。
 
 当前 LIKE/FOLLOW 投影读取数据库当前事实，再更新 Redis，并对相应投影使用锁串行协调。迟到消息会再次投影“现在的真实状态”，而不是机械恢复过去的动作。数据库因此需要保留可查的关系事实。
 
-这不能泛化为所有消息都随便乱序。例如创建、支付、关单需要明确状态条件，分批 Feed 还需要续传游标。要按具体副作用设计幂等与顺序策略。
+<mark style="background: #ffb8eb;">这不能泛化为所有消息都随便乱序。例如创建、支付、关单需要明确状态条件，分批 Feed 还需要续传游标。要按具体副作用设计幂等与顺序策略。</mark>
 
 <a id="section-08"></a>
 
 ## 8. 延迟关单不是 sleep
 
+<mark style="background: #ffb86c;">延迟关单的两种方式：RocketMQ 延迟消息+数据库定时扫瞄（兜底）
+</mark>
 订单创建事务保存到期时间和 `ORDER_EXPIRE` 事件。RocketMQ 5.x 使用目标投递时间 `setDeliverTimeMs`，到期后调用数据库条件关单。当前本地 Broker 的 timer wheel 配置支持相应定时范围，最大延迟范围约 24 小时；不是旧版几个固定延迟等级的近似映射。
 
-有消息仍需要数据库兜底：发送失败、消费延迟、消息保留范围、服务停机都可能影响及时处理。维护任务按到期索引每分钟处理最多一批约 200 条普通未支付订单。大量积压需要观察批次处理能力，不能认为固定扫描一定立即清空任意数量。
+有消息仍需要数据库兜底：<mark style="background: #ffb86c;">发送失败、消费延迟、消息保留范围、服务停机都可能影响及时处理</mark>。项目还会每分钟通过数据库到期索引，分批扫描已经到期的普通订单，默认每次最多处理一批约200条。。大量积压需要观察批次处理能力，不能认为固定扫描一定立即清空任意数量。
 
 <a id="section-09"></a>
 
@@ -597,9 +618,9 @@ A 付款与 B 关单同时争取订单状态。先成功把状态从 1 改走的
 
 ## 15. 一句话串起这个亮点
 
-“通过业务事务 Outbox 避免提交后任务丢失，Relay 用短行锁与 owner 租约并行领任务，RocketMQ 至少一次投递，消费端 Inbox 和业务状态条件防重复，并通过重投、失败隔离、管理接口与指标形成恢复闭环。”
+“<mark style="background: #ffb8eb;">通过业务事务 Outbox 避免提交后任务丢失，Relay 用短行锁与 owner 租约并行领任务，RocketMQ 至少一次投递，消费端 Inbox 和业务状态条件防重复，并通过重投、失败隔离、管理接口与指标形成恢复闭环。</mark>”
 
-追问保证范围时要指出：保障依赖持久数据库与恢复策略，外部 Redis/文件效果通过幂等协调，单机 Broker 与本地卷并不具备生产多副本容灾。
+追问{==保证范围==}{>>MySQL和Redis不是同一个系统，总是把两者放在同一个事务里，如果事务处理失败，也无法回滚对Redis的操作<<}时要指出：保障依赖持久数据库与恢复策略，外部 Redis/文件效果通过幂等协调，单机 Broker 与本地卷并不具备生产多副本容灾。
 
 <a id="section-16"></a>
 
@@ -661,9 +682,9 @@ worker A 在短事务中用 `FOR UPDATE SKIP LOCKED` 领取一批，写 owner=A 
 | Broker 接收后，发送端未记 SENT | 原 eventId 再次投递 | 消费端身份校验与去重 |
 | 消费数据库提交后，Broker 未收到确认 | 消费者再次收到同一事件 | Inbox 记录与业务结果同事务 |
 
-Inbox 主键包含 consumer_group 和 event_id：同一逻辑组的重放应去重，另一组的独立处理不应被第一组屏蔽。当前任务会校验预期消费组，不是所有任意组都能合法接收同一任务。
+{==<mark style="background: #abf7f7;">Inbox 主键包含 consumer_group 和 event_id</mark>==}{>>联合主键<<}：同一逻辑组的重放应去重，另一组的独立处理不应被第一组屏蔽。当前任务会校验预期消费组，不是所有任意组都能合法接收同一任务。
 
-还要区分数据库副作用与外部副作用。Inbox 与订单事件历史能同事务提交；Redis ZADD、缓存失效和文件删除不会因 SQL 回滚撤销。外部动作需要能安全重复或重新读取当前事实。不能单凭 Inbox 就把所有跨组件效果宣传成 exactly-once。
+<mark style="background: #ffb86c;">还要区分数据库副作用与外部副作用。Inbox 与订单事件历史能同事务提交；Redis ZADD、缓存失效和文件删除不会因 SQL 回滚撤销。外部动作需要能安全重复或重新读取当前事实。不能单凭 Inbox 就把所有跨组件效果宣传成 exactly-once。</mark>
 
 <a id="section-16-05"></a>
 
@@ -677,7 +698,7 @@ Inbox 主键包含 consumer_group 和 event_id：同一逻辑组的重放应去�
 
 ### RocketMQ 开关关闭时，什么仍然成立
 
-关闭 MQ 后，Relay 在 Java 中调用相同逻辑投影，仍利用持久 Outbox 和 Inbox；未来截止任务先延期等待。这样可以学习业务设计，但没有实际经过 Broker 的网络发送、重投递和消费组过程。
+关闭 MQ 后，<mark style="background: #ffb86c;">Relay 在 Java 中调用相同逻辑投影</mark>，<mark style="background: #ffb86c;">仍利用持久 Outbox 和 Inbox</mark>；未来截止任务先延期等待。这样可以学习业务设计，但没有实际经过 Broker 的网络发送、重投递和消费组过程。
 
 因此实验记录至少注明 MQ enabled、消费客户端状态、任务 ID、最终数据库效果。真实 RocketMQ 测试与本地投影测试是两类证据。不要因两者最终页面都能展示就说真实消息中间件已验证。
 
